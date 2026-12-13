@@ -7,6 +7,27 @@ import { useAsync } from '../shop/useAsync'
 
 const STATUSES = Object.keys(STATUS_LABEL)
 
+// Photos are resized in the browser before upload: at most 1600 px on the long side, saved
+// as WebP (which keeps transparent backgrounds). A phone photo goes from several MB to a few
+// hundred KB, which loads faster in the shop and fits the hosting upload limit.
+async function shrink(file, max = 1600) {
+  const bitmap = await createImageBitmap(file)
+  const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.round(bitmap.width * scale)
+  canvas.height = Math.round(bitmap.height * scale)
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+  bitmap.close()
+  const blob = await new Promise((done) => canvas.toBlob(done, 'image/webp', 0.88))
+  if (!blob) throw new Error('This image could not be read. Try a JPG or PNG.')
+  return new Promise((done, fail) => {
+    const reader = new FileReader()
+    reader.onload = () => done(reader.result)
+    reader.onerror = () => fail(new Error('This image could not be read. Try a JPG or PNG.'))
+    reader.readAsDataURL(blob)
+  })
+}
+
 function Load({ state, children }) {
   if (state.loading && !state.data) return <Skeleton rows={4} />
   if (state.error) return <Notice>{state.error.message}</Notice>
@@ -17,7 +38,7 @@ function Badge({ status }) {
   return <span className={`badge badge--${status}`}>{STATUS_LABEL[status] || status}</span>
 }
 
-function Login({ onDone }) {
+function Login({ onDone, ready }) {
   const [form, setForm] = useState({ email: '', password: '' })
   const [state, setState] = useState({})
   const submit = async (e) => {
@@ -35,6 +56,7 @@ function Login({ onDone }) {
       <form onSubmit={submit} className="panel">
         <span className="nav__logo">{brand.wordmark}</span>
         <h1>Admin sign in</h1>
+        {!ready && <Notice>Sign-in is not set up on this server yet. Add ADMIN_PASSWORD in the hosting settings (on Vercel: Settings, Environment Variables), then redeploy.</Notice>}
         <div className="input">
           <label htmlFor="a-email">Email</label>
           <input id="a-email" type="email" required autoComplete="username" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
@@ -295,17 +317,15 @@ function ProductForm() {
   }, [state.data])
 
   const set = (patch) => setForm((f) => ({ ...f, ...patch }))
-  const upload = (file, done) => {
+  const upload = async (file, done) => {
     if (!file) return
-    const reader = new FileReader()
-    reader.onload = async () => {
-      try {
-        done((await api.post('/admin/upload', { dataUrl: reader.result })).url)
-      } catch (err) {
-        setMsg({ error: err.message })
-      }
+    try {
+      setMsg({ busy: true })
+      done((await api.post('/admin/upload', { dataUrl: await shrink(file) })).url)
+      setMsg({})
+    } catch (err) {
+      setMsg({ error: err.message })
     }
-    reader.readAsDataURL(file)
   }
 
   const save = async (e) => {
@@ -643,7 +663,7 @@ function Settings() {
 export default function Admin() {
   const me = useAsync(() => api.get('/admin/me'), [])
   if (me.loading) return <main className="admin-login"><Skeleton rows={3} /></main>
-  if (!me.data?.signedIn) return <Login onDone={me.reload} />
+  if (!me.data?.signedIn) return <Login onDone={me.reload} ready={me.data?.ready !== false} />
 
   const logout = async () => {
     await api.post('/admin/logout')

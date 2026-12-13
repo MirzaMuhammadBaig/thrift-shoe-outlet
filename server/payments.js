@@ -3,7 +3,10 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 
 const env = process.env
-const SITE = () => (env.SITE_URL || 'http://localhost:5173').replace(/\/$/, '')
+// The address payment pages send shoppers back to, worked out by the server (server/app.js).
+const SITE = (site) => (site || env.SITE_URL || 'http://localhost:5173').replace(/\/$/, '')
+// Test payments are on by default only when the store runs on your own machine.
+const LOCAL = env.NODE_ENV === 'development' || (!env.NODE_ENV && !env.VERCEL && !env.VERCEL_ENV)
 
 const form = (obj, prefix = '', out = new URLSearchParams()) => {
   for (const [k, v] of Object.entries(obj)) {
@@ -29,7 +32,7 @@ const stripe = {
   name: 'stripe',
   label: 'Card',
   // Returns where to send the shopper and the provider's reference for this payment.
-  async start(order, items) {
+  async start(order, items, site) {
     const line_items = {}
     if (order.discount_cents > 0) {
       // A discounted order is charged as one line for the exact total the shopper was shown.
@@ -52,8 +55,8 @@ const stripe = {
       client_reference_id: order.number,
       metadata: { order: order.number },
       line_items,
-      success_url: `${SITE()}/order/${order.number}?token=${order.token}&session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${SITE()}/order/${order.number}?token=${order.token}&cancelled=1`,
+      success_url: `${SITE(site)}/order/${order.number}?token=${order.token}&session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${SITE(site)}/order/${order.number}?token=${order.token}&cancelled=1`,
     })
     return { redirectUrl: session.url, ref: session.id }
   },
@@ -82,12 +85,13 @@ const stripe = {
   },
 }
 
-// Stand-in used until real keys are added. It never moves money and is refused in production.
+// Stand-in used until real keys are added. It never moves money. On a hosted site it is off
+// unless ALLOW_DEMO_PAYMENTS=true, so nobody can mark an order paid without paying.
 const demo = {
   name: 'demo',
   label: 'Card (test mode)',
-  async start(order) {
-    return { redirectUrl: `${SITE()}/pay/test/${order.number}?token=${order.token}`, ref: `demo_${order.number}` }
+  async start(order, items, site) {
+    return { redirectUrl: `${SITE(site)}/pay/test/${order.number}?token=${order.token}`, ref: `demo_${order.number}` }
   },
   async verify(order, params) {
     return params.demo === 'approve'
@@ -100,7 +104,7 @@ const providers = { stripe, demo }
 export function cardProvider() {
   const wanted = env.PAYMENT_PROVIDER || (env.STRIPE_SECRET_KEY ? 'stripe' : 'demo')
   if (wanted === 'stripe' && !env.STRIPE_SECRET_KEY) throw new Error('PAYMENT_PROVIDER is stripe but STRIPE_SECRET_KEY is missing')
-  if (wanted === 'demo' && env.NODE_ENV === 'production' && env.ALLOW_DEMO_PAYMENTS !== 'true') return null
+  if (wanted === 'demo' && !LOCAL && env.ALLOW_DEMO_PAYMENTS !== 'true') return null
   return providers[wanted] || null
 }
 

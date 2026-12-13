@@ -14,12 +14,12 @@ A sneaker brand site in two parts that share one codebase:
   cash on delivery, order tracking, store, privacy and terms pages, and an **admin panel** at
   `/admin`.
 
-Stack: React 19, Vite, three.js (`@react-three/fiber`, `drei`), Express, SQLite (built into
-Node, no database server to install).
+Stack: React 19, Vite, three.js (`@react-three/fiber`, `drei`), Express, SQLite through
+libSQL: a file on your own machine, a hosted Turso database on Vercel.
 
 ## Run locally
 
-Needs Node 22.5 or newer (developed on Node 24).
+Needs Node 22.9 or newer (developed on Node 24).
 
 ```bash
 npm install
@@ -37,35 +37,60 @@ npm run build
 npm start                  # http://localhost:8787
 ```
 
-## Going live: the `.env` file
+## Going live on Vercel
+
+The website pages are served by Vercel, and `api/index.js` runs the store's server as a Vercel
+Function (`vercel.json` sends every `/api` request to it). Vercel does not keep files between
+requests, so the store uses two Vercel add-ons for its data:
+
+1. **Database.** In the Vercel project open **Storage**, choose **Create Database**, pick
+   **Turso**, accept the free plan, and connect it to the project (Production and Preview).
+   That adds `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`. The tables and the six shoes are
+   created on the first visit.
+2. **Photos.** In **Storage** create a **Blob** store with **public** access and connect it to
+   the project. That adds `BLOB_READ_WRITE_TOKEN`, used for photos uploaded in the admin.
+3. **Settings.** Under **Settings > Environment Variables** add at least `ADMIN_PASSWORD`
+   (and `ADMIN_EMAIL`, `CURRENCY` and the payment keys below as needed).
+4. **Deploy again.** Changed settings only apply to new deployments: push to GitHub, or use
+   **Redeploy** on the latest deployment.
+
+Until a database is connected, the shop shows a message saying so instead of products.
+Vercel's free Hobby plan is for personal, non-commercial use; a shop selling to the public
+needs the Pro plan.
+
+## Settings (the `.env` file, or the host's environment variables)
 
 | Variable                | What it does                                                              |
 | ----------------------- | ------------------------------------------------------------------------- |
-| `SITE_URL`              | Public address of the site. Payment pages send shoppers back here.          |
-| `ADMIN_EMAIL`           | Admin sign-in email.                                                       |
-| `ADMIN_PASSWORD`        | Admin password. Required in production, or the panel stays locked.          |
-| `SESSION_SECRET`        | Long random string that signs the admin cookie. Required in production.     |
+| `ADMIN_EMAIL`           | Admin sign-in email. Default `admin@veloce.test`.                          |
+| `ADMIN_PASSWORD`        | Admin password. Required: without it the admin panel stays locked.          |
+| `SESSION_SECRET`        | Optional long random string that signs the admin cookie. Without it, one is derived from the password. |
+| `SITE_URL`              | Optional public address, for example `https://yourstore.com`. Payment pages send shoppers back here; when it is not set, the address the shopper is using is taken. A `localhost` value is ignored on Vercel. |
+| `TURSO_DATABASE_URL`    | Hosted database address. Set by Vercel when you connect Turso. Leave it out to use a local file. |
+| `TURSO_AUTH_TOKEN`      | Key for the hosted database. Set by Vercel with the address.               |
+| `BLOB_READ_WRITE_TOKEN` | Photo storage key. Set by Vercel when you connect a Blob store.             |
+| `ALLOW_DEMO_PAYMENTS`   | `true` keeps the card test mode on a hosted site, for trying the checkout before payment keys exist. Leave it out once the shop is live. |
 | `STRIPE_SECRET_KEY`     | Turns on real card payments (Stripe Checkout).                              |
 | `STRIPE_WEBHOOK_SECRET` | Recommended. Webhook endpoint: `SITE_URL/api/webhooks/stripe`.              |
 | `ENABLE_COD`            | `false` switches cash on delivery off.                                     |
 | `CURRENCY`              | ISO code, for example `usd` or `pkr`.                                      |
-| `NODE_ENV`              | Set to `production` on the server.                                         |
-| `DATA_DIR`              | Folder for the database and uploaded photos. Default `data`.                |
-| `PORT`                  | Port the server listens on. Default `8787`.                                |
+| `NODE_ENV`              | Set to `production` on a server you run yourself.                         |
+| `DATA_DIR`              | Folder for the database file and uploaded photos when not on Vercel. Default `data`. |
+| `PORT`                  | Port the server listens on. Default `8787`. Not used on Vercel.            |
 
 **Payments.** With no keys, card checkout runs in a clearly labelled *test mode* that never
-moves money (and is refused when `NODE_ENV=production`). Add `STRIPE_SECRET_KEY` and it switches
-to real Stripe Checkout. Orders are confirmed two ways: when the shopper returns from the
+moves money. It is on when the store runs on your own machine and off on a hosted site unless
+`ALLOW_DEMO_PAYMENTS=true`. Add `STRIPE_SECRET_KEY` and it switches to real Stripe Checkout. Orders are confirmed two ways: when the shopper returns from the
 payment page (the server asks Stripe directly), and by webhook if you configure it.
 
 **Another gateway** (JazzCash, PayFast, Safepay, PayPal...): `server/payments.js` is built for
 this. Add an object with the same three methods as `stripe` (`start`, `verify`, `webhook`),
 register it in `providers`, and set `PAYMENT_PROVIDER` to its name. Nothing else changes.
 
-**Hosting.** This needs a Node server with a persistent disk for `data/` (the SQLite file and
-uploaded photos): Render, Railway, Fly.io, a VPS. Static hosts such as Netlify cannot run it on
-their own. Point `DATA_DIR` at the mounted disk. Back up that folder; it is the whole store.
-The database upgrades itself when a newer version of the code starts.
+**Other hosts.** Instead of Vercel, any Node server with a persistent disk works (Render,
+Railway, Fly.io, a VPS): run `npm run build` then `npm start`, and point `DATA_DIR` at the disk.
+Back up that folder; it is the whole store. Either way, the database upgrades itself when a
+newer version of the code starts.
 
 **Before taking real orders:** fill in the store address and hours in Admin > Settings, and
 read the Privacy and Terms pages (`src/pages/Info.jsx`). They are plain starting text, not
@@ -90,9 +115,13 @@ Prices and stock are always checked on the server at checkout, never trusted fro
 ## Project map
 
 ```
+api/
+  index.js        the store's server as a Vercel Function
+vercel.json       sends /api requests to that function and every page address to the site
 server/
-  index.js        API: storefront, checkout, order confirmation, admin, uploads, static files
-  db.js           SQLite schema, first-run product seed
+  app.js          API: storefront, checkout, order confirmation, admin, uploads
+  index.js        runs app.js as one ordinary server, also serving the built site
+  db.js           database connection (Turso or a local file), schema, first-run product seed
   payments.js     payment providers (Stripe, test mode) and where to add another
 src/
   content.js      editable copy, brand, finishes (names, swatches, model variants)

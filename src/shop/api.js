@@ -11,7 +11,9 @@ async function request(path, { method = 'GET', body } = {}) {
   } catch {
     throw new Error('Could not reach the store. Check your connection and try again.')
   }
-  const data = await res.json().catch(() => ({}))
+  // Anything other than JSON means the request never reached the store's server.
+  const data = await res.json().catch(() => null)
+  if (!data) throw Object.assign(new Error('The store could not be reached. Please try again in a moment.'), { status: res.status })
   if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: res.status })
   return data
 }
